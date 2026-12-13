@@ -41,7 +41,13 @@ internal fun isNewerRelease(
     tag: String,
 ): Boolean {
     val release = tag.trim().removePrefix("v")
-    return release != current && compareVersions(current, release) <= 0
+    if (release == current) return false
+    val cmp = compareVersions(current, release)
+    if (cmp != 0) return cmp < 0
+    val currentMod = modRevision(current)
+    val releaseMod = modRevision(release)
+    if (currentMod != releaseMod) return currentMod < releaseMod
+    return true
 }
 
 /** Dotted versions compared number by number, so "2.10.0" is newer than "2.9.0". A suffix such as "-hf" is ignored. */
@@ -59,3 +65,8 @@ internal fun compareVersions(
 }
 
 private fun versionNumbers(version: String): List<Int> = version.substringBefore('-').split('.').map { it.trim().toIntOrNull() ?: 0 }
+
+private fun modRevision(version: String): Int {
+    val suffix = version.substringAfter("-mod.", "")
+    return suffix.takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+}

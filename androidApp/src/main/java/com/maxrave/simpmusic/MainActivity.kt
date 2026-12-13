@@ -275,7 +275,8 @@ class MainActivity : AppCompatActivity() {
         }
         viewModel.getLocation()
 
-        if (!BuildConfig.DEBUG) viewModel.checkOfficialBuild(packageName, signingCertSha256())
+        // Mod build uses its own applicationId (com.maxrave.simpmusic.mod) and signing key,
+        // so skip the upstream anti-repackage check that blocks non-official package/certificates.
         setContent {
             App(viewModel)
         }

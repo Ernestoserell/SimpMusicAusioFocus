@@ -25,6 +25,8 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Song recognition in Search: a few seconds of microphone audio, fingerprinted for Shazam. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Self-updater: allow launching the Android package installer for downloaded mod releases. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <uses-feature
         android:name="android.hardware.type.automotive"

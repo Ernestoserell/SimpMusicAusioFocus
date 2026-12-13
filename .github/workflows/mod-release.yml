@@ -1,0 +1,210 @@
+name: SimpMusic Mod Sync & Release
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_build:
+        description: 'Force build and publish a new mod release even if upstream tag already has one'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mod-release
+  cancel-in-progress: false
+
+jobs:
+  sync-and-release:
+    name: Sync upstream & build SimpMusic Mod APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout mod branch
+        uses: actions/checkout@v6
+        with:
+          ref: mod
+          fetch-depth: 0
+
+      - name: Check upstream release & merge if newer
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_build || false }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/maxrave-dev/SimpMusic.git 2>/dev/null || \
+            git remote set-url upstream https://github.com/maxrave-dev/SimpMusic.git
+          git fetch upstream --tags --prune
+
+          UPSTREAM_TAG="$(curl -sfL https://api.github.com/repos/maxrave-dev/SimpMusic/releases/latest | jq -r '.tag_name // empty')"
+          if [[ -z "$UPSTREAM_TAG" ]]; then
+            UPSTREAM_TAG="$(git tag -l 'v*' --sort=-v:refname | grep -v -- '-mod' | head -n 1)"
+          fi
+          if [[ -z "$UPSTREAM_TAG" ]]; then
+            echo "::error::Could not determine latest upstream release tag"
+            exit 1
+          fi
+          echo "Latest upstream release tag: $UPSTREAM_TAG"
+
+          EXISTING_REVS="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+            --jq "[.[] | .tag_name | select(startswith(\"${UPSTREAM_TAG}-mod.\")) | split(\"-mod.\")[1] | tonumber] | max // 0")"
+          echo "Highest existing mod revision for $UPSTREAM_TAG: $EXISTING_REVS"
+
+          if [[ "$EXISTING_REVS" -gt 0 && "$FORCE_BUILD" != "true" ]]; then
+            echo "Release for $UPSTREAM_TAG already published (-mod.$EXISTING_REVS). Skipping."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          MOD_REV=$((EXISTING_REVS + 1))
+          UPSTREAM_VER="${UPSTREAM_TAG#v}"
+          MOD_TAG="${UPSTREAM_TAG}-mod.${MOD_REV}"
+          MOD_VER="${UPSTREAM_VER}-mod.${MOD_REV}"
+          echo "Target mod release: $MOD_TAG (versionName=$MOD_VER)"
+
+          CHANGED_BRANCH=false
+          if ! git merge-base --is-ancestor "$UPSTREAM_TAG" HEAD; then
+            echo "Merging upstream $UPSTREAM_TAG into mod..."
+            git merge --no-edit --no-commit "$UPSTREAM_TAG" || true
+
+            if git diff --name-only --diff-filter=U | grep -qx 'gradle/libs.versions.toml'; then
+              git checkout --theirs gradle/libs.versions.toml
+              git add gradle/libs.versions.toml
+            fi
+
+            UNMERGED="$(git diff --name-only --diff-filter=U)"
+            if [[ -n "$UNMERGED" ]]; then
+              echo "::error::Automatic merge with $UPSTREAM_TAG hit conflicts in: $UNMERGED"
+              git merge --abort || true
+              exit 1
+            fi
+            CHANGED_BRANCH=true
+          fi
+
+          python3 - "$MOD_REV" <<'PY'
+          import pathlib, re, sys
+
+          mod_rev = int(sys.argv[1])
+          p = pathlib.Path("gradle/libs.versions.toml")
+          text = p.read_text(encoding="utf-8")
+
+          m = re.search(r'(?m)^version-code\s*=\s*"(\d+)"', text)
+          if not m:
+              raise RuntimeError("version-code not found in gradle/libs.versions.toml")
+          raw_code = int(m.group(1))
+          base_code = raw_code // 100 if raw_code >= 6500 else raw_code
+          new_code = base_code * 100 + mod_rev
+
+          text, n1 = re.subn(r'(?m)^version-code\s*=\s*"\d+"', f'version-code = "{new_code}"', text, count=1)
+          if n1 != 1:
+              raise RuntimeError("Failed to update version-code")
+          if re.search(r'(?m)^mod-revision\s*=', text):
+              text = re.sub(r'(?m)^mod-revision\s*=\s*"[^"]+"', f'mod-revision = "{mod_rev}"', text, count=1)
+          else:
+              text = re.sub(r'(?m)^(version-code\s*=\s*"\d+")', rf'\1\nmod-revision = "{mod_rev}"', text, count=1)
+          p.write_text(text, encoding="utf-8")
+          print(f"Updated gradle/libs.versions.toml -> mod-revision={mod_rev}, version-code={new_code}")
+          PY
+
+          git add gradle/libs.versions.toml
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: build ${MOD_TAG} (upstream ${UPSTREAM_TAG})"
+            CHANGED_BRANCH=true
+          fi
+
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+          echo "upstream_tag=$UPSTREAM_TAG" >> "$GITHUB_OUTPUT"
+          echo "mod_tag=$MOD_TAG" >> "$GITHUB_OUTPUT"
+          echo "changed_branch=$CHANGED_BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout submodules & apply core mod patch
+        if: steps.sync.outputs.should_build == 'true'
+        run: |
+          set -euo pipefail
+          git submodule sync --recursive
+          git submodule update --init --recursive
+          git -C core apply --3way ../mod-patches/core-mod.patch
+          git -C core status --short
+
+      - name: Set up JDK 21
+        if: steps.sync.outputs.should_build == 'true'
+        uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: 'microsoft'
+          cache: 'gradle'
+
+      - name: Build release APK
+        if: steps.sync.outputs.should_build == 'true'
+        run: ./gradlew :androidApp:assembleRelease --no-configuration-cache
+
+      - name: Align and sign universal APK
+        if: steps.sync.outputs.should_build == 'true'
+        env:
+          SIGNING_KEY_BASE64: ${{ secrets.SIGNING_KEY_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SIGNING_KEY_BASE64" || -z "$KEY_ALIAS" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_PASSWORD" ]]; then
+            echo "::error::Missing one or more signing secrets (SIGNING_KEY_BASE64, KEY_ALIAS, KEYSTORE_PASSWORD, KEY_PASSWORD)"
+            exit 1
+          fi
+          echo "$SIGNING_KEY_BASE64" | base64 -d > simpmusic-mod.jks
+
+          BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools/"* | sort -V | tail -n 1)"
+          APK_DIR="androidApp/build/outputs/apk/release"
+          UNSIGNED="${APK_DIR}/androidApp-universal-release-unsigned.apk"
+          ALIGNED="${APK_DIR}/aligned-universal-release.apk"
+          SIGNED="${APK_DIR}/SimpMusic-Mod-universal-release.apk"
+
+          "${BUILD_TOOLS_DIR}/zipalign" -f -p 4 "$UNSIGNED" "$ALIGNED"
+          "${BUILD_TOOLS_DIR}/apksigner" sign \
+            --ks simpmusic-mod.jks \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:${KEYSTORE_PASSWORD}" \
+            --key-pass "pass:${KEY_PASSWORD}" \
+            --out "$SIGNED" \
+            "$ALIGNED"
+          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "$SIGNED"
+          rm -f "$ALIGNED" simpmusic-mod.jks
+
+      - name: Push updated mod branch
+        if: steps.sync.outputs.should_build == 'true' && steps.sync.outputs.changed_branch == 'true'
+        run: git push origin HEAD:mod
+
+      - name: Publish GitHub Release
+        if: steps.sync.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_TAG: ${{ steps.sync.outputs.upstream_tag }}
+          MOD_TAG: ${{ steps.sync.outputs.mod_tag }}
+        run: |
+          set -euo pipefail
+          SIGNED="androidApp/build/outputs/apk/release/SimpMusic-Mod-universal-release.apk"
+          cat > /tmp/release-notes.md <<EOF
+          SimpMusic Mod ${MOD_TAG} (based on upstream ${UPSTREAM_TAG}).
+
+          Includes:
+          - Parallel installation as \`SimpMusic Mod\` (\`com.maxrave.simpmusic.mod\`)
+          - Prevent speaker playback when headphones disconnect during background/audio focus loss
+          - Transparent expired YouTube stream refresh & exact position resume after long pause
+          - In-app self-updater checking this repository's releases
+          EOF
+          sed -i 's/^          //' /tmp/release-notes.md
+
+          gh release create "$MOD_TAG" "$SIGNED" \
+            --target mod \
+            --title "SimpMusic Mod ${MOD_TAG}" \
+            --notes-file /tmp/release-notes.md

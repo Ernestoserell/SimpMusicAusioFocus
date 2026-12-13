@@ -851,8 +851,7 @@ buildkonfig {
     exposeObjectWithName = "BuildKonfig"
     defaultConfigs {
         val versionName =
-            libs.versions.version.name
-                .get()
+            "${libs.versions.version.name.get()}-mod.${libs.versions.mod.revision.get()}"
         val versionCode =
             libs.versions.version.code
                 .get()

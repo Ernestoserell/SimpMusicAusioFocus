@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -39,6 +40,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,7 +73,9 @@ import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
 import com.maxrave.logger.Logger
 import com.maxrave.simpmusic.expect.Orientation
 import com.maxrave.simpmusic.expect.currentOrientation
+import com.maxrave.simpmusic.expect.downloadAndInstallApk
 import com.maxrave.simpmusic.expect.openUrl
+import com.maxrave.simpmusic.expect.supportsInAppApkUpdate
 import com.maxrave.simpmusic.expect.ui.LocalAppWindowHeight
 import com.maxrave.simpmusic.expect.ui.layerBackdrop
 import com.maxrave.simpmusic.expect.ui.LocalAppBackdrop
@@ -128,6 +132,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
@@ -969,6 +974,11 @@ fun App(
 
                 if (shouldShowUpdateDialog) {
                     val response = updateData ?: return@Scaffold
+                    val canSelfUpdate = supportsInAppApkUpdate() && !response.downloadUrl.isNullOrBlank()
+                    val updaterScope = rememberCoroutineScope()
+                    var isDownloadingUpdate by remember(response.tagName) { mutableStateOf(false) }
+                    var downloadProgress by remember(response.tagName) { mutableStateOf<Float?>(null) }
+                    var updateError by remember(response.tagName) { mutableStateOf<String?>(null) }
                     AlertDialog(
                         properties =
                             DialogProperties(
@@ -976,15 +986,39 @@ fun App(
                                 dismissOnClickOutside = false,
                             ),
                         onDismissRequest = {
-                            shouldShowUpdateDialog = false
-                            viewModel.showedUpdateDialog = false
+                            if (!isDownloadingUpdate) {
+                                shouldShowUpdateDialog = false
+                                viewModel.showedUpdateDialog = false
+                            }
                         },
                         confirmButton = {
                             TextButton(
+                                enabled = !isDownloadingUpdate,
                                 onClick = {
-                                    shouldShowUpdateDialog = false
-                                    viewModel.showedUpdateDialog = false
-                                    openUrl("https://simpmusic.org/download")
+                                    if (canSelfUpdate) {
+                                        val apkUrl = response.downloadUrl ?: return@TextButton
+                                        isDownloadingUpdate = true
+                                        downloadProgress = null
+                                        updateError = null
+                                        updaterScope.launch {
+                                            downloadAndInstallApk(
+                                                url = apkUrl,
+                                                versionTag = response.tagName,
+                                                onProgress = { progress -> downloadProgress = progress },
+                                            ).onSuccess {
+                                                isDownloadingUpdate = false
+                                                shouldShowUpdateDialog = false
+                                                viewModel.showedUpdateDialog = false
+                                            }.onFailure { error ->
+                                                isDownloadingUpdate = false
+                                                updateError = error.message ?: "Download failed"
+                                            }
+                                        }
+                                    } else {
+                                        shouldShowUpdateDialog = false
+                                        viewModel.showedUpdateDialog = false
+                                        openUrl("https://github.com/Ernestoserell/SimpMusicAusioFocus/releases/latest")
+                                    }
                                 },
                             ) {
                                 Text(
@@ -995,6 +1029,7 @@ fun App(
                         },
                         dismissButton = {
                             TextButton(
+                                enabled = !isDownloadingUpdate,
                                 onClick = {
                                     shouldShowUpdateDialog = false
                                     viewModel.showedUpdateDialog = false
@@ -1065,6 +1100,33 @@ fun App(
                                             vertical = 8.dp,
                                         ),
                                 )
+                                if (isDownloadingUpdate) {
+                                    Spacer(Modifier.height(8.dp))
+                                    val progress = downloadProgress
+                                    if (progress != null) {
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = "${(progress * 100).roundToInt()}%",
+                                            style = typo().bodySmall,
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                updateError?.let { err ->
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = err,
+                                        style = typo().bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                }
                                 Markdown(
                                     response.body,
                                     typography =

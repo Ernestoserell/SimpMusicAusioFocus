@@ -22,7 +22,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.maxrave.simpmusic"
+        applicationId = "com.maxrave.simpmusic.mod"
         minSdk = 26
         targetSdk = 36
         versionCode =
@@ -30,8 +30,7 @@ android {
                 .get()
                 .toInt()
         versionName =
-            libs.versions.version.name
-                .get()
+            "${libs.versions.version.name.get()}-mod.${libs.versions.mod.revision.get()}"
         vectorDrawables.useSupportLibrary = true
         multiDexEnabled = true
 
