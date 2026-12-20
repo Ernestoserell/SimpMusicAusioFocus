@@ -205,6 +205,7 @@ jobs:
           sed -i 's/^          //' /tmp/release-notes.md
 
           gh release create "$MOD_TAG" "$SIGNED" \
+            --repo "$GITHUB_REPOSITORY" \
             --target mod \
             --title "SimpMusic Mod ${MOD_TAG}" \
             --notes-file /tmp/release-notes.md
