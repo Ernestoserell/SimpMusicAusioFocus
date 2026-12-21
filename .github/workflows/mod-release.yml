@@ -46,7 +46,7 @@ jobs:
             git remote set-url upstream https://github.com/maxrave-dev/SimpMusic.git
           git fetch upstream --tags --prune
 
-          UPSTREAM_TAG="$(curl -sfL https://api.github.com/repos/maxrave-dev/SimpMusic/releases/latest | jq -r '.tag_name // empty')"
+          UPSTREAM_TAG="$(gh api repos/maxrave-dev/SimpMusic/releases/latest --jq '.tag_name // empty' 2>/dev/null || true)"
           if [[ -z "$UPSTREAM_TAG" ]]; then
             UPSTREAM_TAG="$(git tag -l 'v*' --sort=-v:refname | grep -v -- '-mod' | head -n 1)"
           fi
